@@ -8,6 +8,7 @@ import { PAGE_SIZE } from "../../../src/components/gridTabs";
 
 vi.mock("../../../src/composables/usePubSub", () => ({
   usePubSub: () => ({ subscribe: () => () => {}, onReconnect: () => () => {} }),
+  reportGrid: () => {},
 }));
 vi.mock("../../../src/composables/useGridActivity", () => ({ useGridActivity: () => ({ activity: new Map() }) }));
 

@@ -12,12 +12,36 @@ export interface Publisher {
   publish(channel: string, data: unknown): void;
 }
 
-// Which ONE subscriber an action goes to: a tab the operator is looking at, if any; otherwise
-// the first one, which is all there was before tabs reported themselves. Pure, so the rule can
-// be tested without a socket server — it decides where an agent's column appears.
-export function pickOneSubscriber(room: readonly string[], hidden: ReadonlySet<string>): string | null {
+// Which ONE subscriber an action goes to. Pure, so the rule can be tested without a socket
+// server — it decides where an agent's column appears. In order:
+//   1. the tab whose grid holds the pane that ASKED (`holder`), visible or not — the column
+//      belongs beside its parent;
+//   2. a tab that is showing the grid, a visible one first;
+//   3. a tab the operator is looking at;
+//   4. the first one, which is all there was before tabs reported anything.
+// 2 exists because "visible" alone is not "the grid" (operator report 2026-11-11): a Reader
+// tab in a second window is visible too, and when the room listed it first it took the
+// column, navigated itself to /terminals and became a second MulmoTerminal.
+export function pickOneSubscriber(
+  room: readonly string[],
+  hidden: ReadonlySet<string>,
+  grids: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+  holder: string | null = null,
+): string | null {
   if (room.length === 0) return null;
-  return room.find((id) => !hidden.has(id)) ?? room[0];
+  if (holder) {
+    const home = room.find((id) => grids.get(id)?.has(holder));
+    if (home) return home;
+  }
+  const gridTabs = room.filter((id) => grids.has(id));
+  const pool = gridTabs.length > 0 ? gridTabs : room;
+  return pool.find((id) => !hidden.has(id)) ?? pool[0];
+}
+
+/** The session ids a tab says its grid holds, or null when the report is not a list. */
+export function gridReportOf(report: unknown): Set<string> | null {
+  if (!Array.isArray(report)) return null;
+  return new Set(report.filter((id): id is string => typeof id === "string" && id.length > 0));
 }
 
 export function createPubSub(server: HttpServer, isAllowedOrigin: (origin: string | undefined, remoteAddress: string | undefined) => boolean = () => true) {
@@ -42,6 +66,10 @@ export function createPubSub(server: HttpServer, isAllowedOrigin: (origin: strin
   // to pick a window the operator can SEE. Sockets default to visible: a client that never
   // reports is a client that behaves the way every client behaved before this existed.
   const hidden = new Set<string>();
+  // Which tabs are showing the grid, and the sessions each one's grid holds (operator report
+  // 2026-11-11). A tab reports the list while its grid is the active view and null when it
+  // leaves; a tab that never reports is simply not known to be a grid.
+  const grids = new Map<string, Set<string>>();
 
   io.on("connection", (socket) => {
     socket.on("subscribe", (channel) => {
@@ -54,8 +82,24 @@ export function createPubSub(server: HttpServer, isAllowedOrigin: (origin: strin
       if (state === "hidden") hidden.add(socket.id);
       else if (state === "visible") hidden.delete(socket.id);
     });
-    socket.on("disconnect", () => hidden.delete(socket.id));
+    socket.on("grid", (report) => {
+      const sessions = gridReportOf(report);
+      if (sessions) grids.set(socket.id, sessions);
+      else grids.delete(socket.id);
+    });
+    socket.on("disconnect", () => {
+      hidden.delete(socket.id);
+      grids.delete(socket.id);
+    });
   });
+
+  // For the log line: WHY this tab was chosen, which is the first thing to read when a column
+  // lands in the wrong window.
+  const describeTarget = (target: string, holder: string | null): string => {
+    const seen = hidden.has(target) ? "hidden" : "visible";
+    if (holder !== null && grids.get(target)?.has(holder)) return `holds the asking pane, ${seen}`;
+    return `${grids.has(target) ? "grid" : "not a grid"}, ${seen}`;
+  };
 
   return {
     publish(channel: string, data: unknown) {
@@ -75,18 +119,19 @@ export function createPubSub(server: HttpServer, isAllowedOrigin: (origin: strin
     // reacting twice costs nothing. A message that asks for an ACTION is the opposite: with
     // two MulmoTerminal tabs open, a broadcast would have each of them open a terminal, so
     // one tap on the phone spawns as many PTYs as there are tabs.
-    // Which ONE gets it: a tab the operator is looking at, if any.
+    // Which ONE gets it: see pickOneSubscriber. `holder` is the session that asked, when the
+    // caller knows it.
     //
     // It used to be whichever socket the room happened to list first, which is insertion
     // order — so a MulmoTerminal left open in a background window (or a browser some other
     // tool drove) collected every column an agent asked for, and the operator watched nothing
     // appear in the window in front of them. "It opened SOMEWHERE" is the worst outcome here:
     // the session starts, the work happens, and there is no sign of it.
-    publishToOne(channel: string, data: unknown): boolean {
+    publishToOne(channel: string, data: unknown, holder: string | null = null): boolean {
       const room = [...(io.sockets.adapter.rooms.get(channel) ?? [])];
-      const target = pickOneSubscriber(room, hidden);
+      const target = pickOneSubscriber(room, hidden, grids, holder);
       if (target === null) return false;
-      if (room.length > 1) console.log(`[pubsub] ${channel} -> 1 of ${room.length} subscribers (${hidden.has(target) ? "none visible" : "visible"})`);
+      if (room.length > 1) console.log(`[pubsub] ${channel} -> 1 of ${room.length} subscribers (${describeTarget(target, holder)})`);
       io.to(target).emit("data", { channel, data });
       return true;
     },

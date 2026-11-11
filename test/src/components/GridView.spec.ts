@@ -4,6 +4,7 @@ import { mount, flushPromises } from "@vue/test-utils";
 // The grid subscribes to the pub/sub socket on mount — stub it so no real socket opens.
 vi.mock("../../../src/composables/usePubSub", () => ({
   usePubSub: () => ({ subscribe: () => () => {}, onReconnect: () => () => {} }),
+  reportGrid: () => {},
 }));
 
 // Session ids for the roster-ordering test (must be valid UUIDs or parseGridState drops them).

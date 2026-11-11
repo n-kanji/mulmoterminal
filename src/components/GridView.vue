@@ -106,7 +106,7 @@ import { usePendingScript } from "../composables/usePendingScript";
 import { reportActiveTerminals } from "../composables/useUnloadGuard";
 import { useAppConfig } from "../composables/useAppConfig";
 import { fetchDirConfig, invalidateDirConfig } from "../composables/useDirConfig";
-import { usePubSub } from "../composables/usePubSub";
+import { reportGrid, usePubSub } from "../composables/usePubSub";
 import { useDetachedPages } from "../composables/useDetachedPages";
 import { holdOrder } from "./sortHold";
 import { useTypingHold } from "../composables/useTypingHold";
@@ -791,6 +791,20 @@ const detachAgentColumn = () => {
 const parentUidOf = (session: string | null | undefined): number | undefined =>
   session ? state.value.cells.find((c) => !isHole(c) && c.session === session)?.uid : undefined;
 onActivated(() => (offAgentColumn = registerAgentColumnHandler(({ cwd, label, parent }) => onQuickLaunch(cwd, label, parentUidOf(parent)))));
+// Which tab the host sends that request to (operator report 2026-11-11): the one whose grid
+// holds the asking pane, so this tab says what it holds for as long as the grid is the active
+// view. Every page counts, not just the mounted one — the parent may sit on another page.
+const heldSessions = computed(() => state.value.cells.flatMap((c) => (!isHole(c) && c.session ? [c.session] : [])).join("\n"));
+let gridActive = false;
+const reportHeld = () => reportGrid(gridActive ? heldSessions.value.split("\n").filter(Boolean) : null);
+watch(heldSessions, reportHeld);
+const setGridActive = (active: boolean) => {
+  gridActive = active;
+  reportHeld();
+};
+onActivated(() => setGridActive(true));
+onDeactivated(() => setGridActive(false));
+onBeforeUnmount(() => setGridActive(false));
 // Parent / child sets (2026-09-08), computed against the FULL list: a parent may sit on
 // another page and still lend its colour and name to the child on this one.
 const groups = computed(() => cellGroups(state.value.cells, home.value));

@@ -10,6 +10,7 @@ import type { Cell } from "../../../src/components/gridTabs";
 
 vi.mock("../../../src/composables/usePubSub", () => ({
   usePubSub: () => ({ subscribe: () => () => {}, onReconnect: () => () => {} }),
+  reportGrid: () => {},
 }));
 // Empty: this suite drives status through the cells' own reports (the grid's `statusByUid`),
 // which is what an un-sessioned or just-launched cell uses anyway.

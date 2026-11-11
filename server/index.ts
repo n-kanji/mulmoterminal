@@ -499,7 +499,7 @@ const agentBroadcastSender = createTerminalInputSender({
 mountAgentRoutes(app, {
   resolveDir: existingDir,
   subscriberCount: (channel) => pubsub?.subscriberCount(channel) ?? 0,
-  publishToOne: (channel, data) => pubsub?.publishToOne(channel, data) ?? false,
+  publishToOne: (channel, data, holder) => pubsub?.publishToOne(channel, data, holder) ?? false,
   // Only sessions this process holds a PTY for: one that outlived a restart is viewable
   // through tmux but there is nothing here to type into.
   candidates: () => [...ptys.entries()].map(([id, entry]) => ({ id, cwd: entry.cwd, agent: entry.agent, working: activity.get(id)?.working })),

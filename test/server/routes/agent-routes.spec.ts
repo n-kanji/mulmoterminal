@@ -95,8 +95,19 @@ describe("POST /api/workspace/column", () => {
     expect(res.statusCode).toBe(200);
     expect(res.payload).toEqual({ ok: true, cwd: PROJECT, label: "parser", prompt: true });
     // The event carries WHERE, never the text that will auto-run.
-    expect(published).toHaveBeenCalledWith(AGENT_COLUMN_CHANNEL, { cwd: PROJECT, label: "parser", parent: null });
+    expect(published).toHaveBeenCalledWith(AGENT_COLUMN_CHANNEL, { cwd: PROJECT, label: "parser", parent: null }, null);
     expect(takeAgentPrompt(PROJECT)).toBe("start on the parser");
+  });
+
+  // Operator report 2026-11-11: without this the column went to whichever visible tab the
+  // room listed first — a Reader tab in another window — instead of the asking pane's grid.
+  it("names the asking pane to the publisher so the column reaches the grid that holds it", async () => {
+    const published = vi.fn(() => true);
+    const { column } = mountAndCapture(baseDeps({ publishToOne: published }));
+
+    await column({ body: { cwd: PROJECT, parent: "mt-abc-123" } }, makeRes());
+
+    expect(published).toHaveBeenCalledWith(AGENT_COLUMN_CHANNEL, { cwd: PROJECT, label: null, parent: "abc-123" }, "abc-123");
   });
 
   it("rejects a directory the host cannot resolve", async () => {

@@ -27,6 +27,23 @@ function reportPresence(sock: Socket): void {
   if (sock.connected) sock.emit("presence", document.visibilityState === "hidden" ? "hidden" : "visible");
 }
 
+// Tell the server whether this tab is showing the grid, and which sessions that grid holds
+// (operator report 2026-11-11). "Visible" was not enough to choose the tab an agent's column
+// goes to: a Reader tab in a second window is visible too, and it took the column and became
+// a second MulmoTerminal. null = this tab is not showing the grid.
+let gridSessions: readonly string[] | null = null;
+
+function emitGrid(sock: Socket): void {
+  if (sock.connected) sock.emit("grid", gridSessions);
+}
+
+/** Called by the grid with the sessions it holds while it is the active view, and with null
+ *  when it stops being that. Re-sent on every reconnect. */
+export function reportGrid(sessions: readonly string[] | null): void {
+  gridSessions = sessions;
+  emitGrid(connect());
+}
+
 function connect(): Socket {
   if (socket) return socket;
 
@@ -36,6 +53,7 @@ function connect(): Socket {
   sock.on("connect", () => {
     for (const channel of listeners.keys()) sock.emit("subscribe", channel);
     reportPresence(sock);
+    emitGrid(sock);
     if (hasConnected) for (const cb of reconnectListeners) cb();
     hasConnected = true;
   });

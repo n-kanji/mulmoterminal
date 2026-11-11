@@ -31,8 +31,9 @@ export interface AgentRouteDeps {
   /** Deliver to exactly ONE subscriber; false when nobody got it. ONE, not all: with two
    *  MulmoTerminal windows open a broadcast would open a column in each, so a single API
    *  call would spawn as many agents as there are tabs (the reason publishToOne exists,
-   *  #831). "All clients" is the wrong reading of "reach whichever browser is there". */
-  publishToOne: (channel: string, data: unknown) => boolean;
+   *  #831). "All clients" is the wrong reading of "reach whichever browser is there".
+   *  `holder` is the session that asked: the tab whose grid holds it is the one to reach. */
+  publishToOne: (channel: string, data: unknown, holder?: string | null) => boolean;
   /** Every live session this process holds a PTY for, with what it runs and whether it is
    *  mid-turn. */
   candidates: () => BroadcastCandidate[];
@@ -56,7 +57,7 @@ function openColumn(req: Request, res: Response, deps: AgentRouteDeps): void {
   // otherwise it would ambush the next column the user opens here by hand.
   if (prompt) queueAgentPrompt(cwd, prompt);
   const event: AgentColumnEvent = { cwd, label, parent };
-  if (!deps.publishToOne(AGENT_COLUMN_CHANNEL, event)) {
+  if (!deps.publishToOne(AGENT_COLUMN_CHANNEL, event, parent)) {
     if (prompt) dropAgentPrompt(cwd, prompt);
     res.status(409).json({ error: NO_GRID_ERROR });
     return;
