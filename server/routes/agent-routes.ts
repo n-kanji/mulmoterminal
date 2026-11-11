@@ -3,7 +3,8 @@
 //
 //   POST /api/workspace/column  — open a new grid column in a directory, running claude, with
 //                                 an optional first turn. Replaces the operator's dependency
-//                                 on claudecode-notify's POST /api/workspace/add.
+//                                 on claudecode-notify's POST /api/workspace/add. With a
+//                                 `session`, the column shows that EXISTING session instead.
 //   POST /api/broadcast         — type one instruction into every running Claude session
 //                                 (optionally only those in one directory).
 //
@@ -26,6 +27,8 @@ import { messageOf } from "../errors.js";
 export interface AgentRouteDeps {
   /** The absolute existing directory for a requested cwd, or null. */
   resolveDir: (cwd: string) => string | null;
+  /** Whether a string has the shape of a session id. */
+  isSessionId: (id: string) => boolean;
   /** Browsers currently subscribed to a pub/sub channel. */
   subscriberCount: (channel: string) => number;
   /** Deliver to exactly ONE subscriber; false when nobody got it. ONE, not all: with two
@@ -46,25 +49,27 @@ function openColumn(req: Request, res: Response, deps: AgentRouteDeps): void {
     body: req.body,
     resolveDir: deps.resolveDir,
     listenerCount: deps.subscriberCount(AGENT_COLUMN_CHANNEL),
+    isSessionId: deps.isSessionId,
   });
   if (!decision.ok) {
     res.status(decision.status).json({ error: decision.error });
     return;
   }
-  const { cwd, prompt, label, parent } = decision.request;
+  const { cwd, prompt, label, parent, session } = decision.request;
   // Parked BEFORE the request goes out so it cannot lose a race with a browser that opens
   // the socket immediately, and taken back below if no browser took the request at all —
   // otherwise it would ambush the next column the user opens here by hand.
   if (prompt) queueAgentPrompt(cwd, prompt);
-  const event: AgentColumnEvent = { cwd, label, parent };
+  const event: AgentColumnEvent = { cwd, label, parent, session };
   if (!deps.publishToOne(AGENT_COLUMN_CHANNEL, event, parent)) {
     if (prompt) dropAgentPrompt(cwd, prompt);
     res.status(409).json({ error: NO_GRID_ERROR });
     return;
   }
   const named = label ? `, named ${label}` : "";
-  console.log(`[agent-api] column requested in ${cwd}${named}${prompt ? " with a first turn" : ""}`);
-  const body: AgentColumnResponse = { ok: true, cwd, label, prompt: !!prompt };
+  const shown = session ? `, showing session ${session}` : "";
+  console.log(`[agent-api] column requested in ${cwd}${named}${shown}${prompt ? " with a first turn" : ""}`);
+  const body: AgentColumnResponse = { ok: true, cwd, label, prompt: !!prompt, session };
   res.json(body);
 }
 

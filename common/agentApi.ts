@@ -30,13 +30,18 @@ export interface AgentColumnEvent {
    *  the child naming its parent), so a Layer 2 / worker pane reads as belonging to the pane
    *  that spawned it. Absent on events from before this existed. */
   parent?: string | null;
+  /** An EXISTING session to seat in the column instead of starting a new one (operator request
+   *  2026-11-11), or null. A conversation that ended up in another window's grid — or in none —
+   *  is brought into this one; the cell attaches to it exactly as it would after a reload. */
+  session?: string | null;
 }
 
 export const agentColumnEventOf = (data: unknown): AgentColumnEvent | null => {
   if (!isRecord(data)) return null;
-  const { cwd, label, parent } = data;
+  const { cwd, label, parent, session } = data;
   if (typeof cwd !== "string" || !cwd) return null;
-  return { cwd, label: typeof label === "string" && label ? label : null, parent: typeof parent === "string" && parent ? parent : null };
+  const text = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
+  return { cwd, label: text(label), parent: text(parent), session: text(session) };
 };
 
 /** POST /api/workspace/column answers with this on success. `prompt` says whether a first
@@ -47,6 +52,8 @@ export interface AgentColumnResponse {
   cwd: string;
   label: string | null;
   prompt: boolean;
+  /** The existing session the column was asked to show, or null for a new one. */
+  session: string | null;
 }
 
 /** Why a running session did NOT receive a broadcast. "working" is the safety rule: typing

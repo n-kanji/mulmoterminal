@@ -11,6 +11,7 @@ import {
   addCell,
   addCellWithCwd,
   setSession,
+  addCellForSession,
   setPageAccount,
   addPage,
   MAX_PAGES,
@@ -101,6 +102,7 @@ import { useGridActivity } from "../composables/useGridActivity";
 import { registerNewTerminalHandler, type NewTerminalRequest } from "../composables/useNewTerminal";
 import { registerPageAccountHandler, reportPageAccount, type PagePanesMove } from "../composables/usePageAccount";
 import { registerAgentColumnHandler } from "../composables/useAgentColumn";
+import type { AgentColumnEvent } from "../../common/agentApi";
 import { registerRevealSessionHandler } from "../composables/useRevealSession";
 import { usePendingScript } from "../composables/usePendingScript";
 import { reportActiveTerminals } from "../composables/useUnloadGuard";
@@ -790,7 +792,16 @@ const detachAgentColumn = () => {
 // just means a column of its own — never a refusal.
 const parentUidOf = (session: string | null | undefined): number | undefined =>
   session ? state.value.cells.find((c) => !isHole(c) && c.session === session)?.uid : undefined;
-onActivated(() => (offAgentColumn = registerAgentColumnHandler(({ cwd, label, parent }) => onQuickLaunch(cwd, label, parentUidOf(parent)))));
+// A request naming a `session` shows that existing session instead of starting one. Already
+// in this grid means it is REVEALED, never seated twice — a second cell on the same session
+// would detach the first.
+function onAgentColumn({ cwd, label, parent, session }: AgentColumnEvent): void {
+  if (!session) return onQuickLaunch(cwd, label, parentUidOf(parent));
+  if (state.value.cells.some((c) => c.session === session)) return onRevealSession(session);
+  const next = addCellForSession(state.value, session, cwd, label, parentUidOf(parent));
+  if (next.uid >= 0) state.value = next.state;
+}
+onActivated(() => (offAgentColumn = registerAgentColumnHandler(onAgentColumn)));
 // Which tab the host sends that request to (operator report 2026-11-11): the one whose grid
 // holds the asking pane, so this tab says what it holds for as long as the grid is the active
 // view. Every page counts, not just the mounted one — the parent may sit on another page.

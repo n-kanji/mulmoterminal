@@ -498,6 +498,7 @@ const agentBroadcastSender = createTerminalInputSender({
 });
 mountAgentRoutes(app, {
   resolveDir: existingDir,
+  isSessionId: (id) => SESSION_ID_RE.test(id),
   subscriberCount: (channel) => pubsub?.subscriberCount(channel) ?? 0,
   publishToOne: (channel, data, holder) => pubsub?.publishToOne(channel, data, holder) ?? false,
   // Only sessions this process holds a PTY for: one that outlived a restart is viewable

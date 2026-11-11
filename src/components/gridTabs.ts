@@ -524,6 +524,21 @@ export function addCellWithCwd(state: GridState, cwd: string, name?: string | nu
   return { state: { ...state, cells, nextUid: state.nextUid + 1, page: pageCount(cells.length) - 1, expanded }, uid };
 }
 
+// Seat an EXISTING session in a new column (operator request 2026-11-11: a conversation that
+// ended up in another window's grid is brought into this one). Beside the pane that asked when
+// there is one, at the end otherwise. The cell is born holding the session, so it attaches the
+// way every cell does after a reload — nothing is launched. -1 means "full, nothing added".
+// The caller checks the session is not already in this grid: two cells on one session would
+// each detach the other.
+export function addCellForSession(state: GridState, session: string, cwd: string, name?: string | null, parentUid?: number): { state: GridState; uid: number } {
+  const parent = parentUid !== undefined ? state.cells.find((c) => c.uid === parentUid && !isHole(c)) : undefined;
+  const cell = { session, cwd, name: name ? cellName(name) : undefined, ...(parent ? { parent: parent.uid } : {}) };
+  const uid = state.nextUid;
+  // insertCellAfter appends when the uid it is given is not in the grid.
+  const next = insertCellAfter(state, parent ? parent.uid : -1, cell);
+  return next === state ? { state, uid: -1 } : { state: next, uid };
+}
+
 // The uid of the trailing launch cell that "+ Terminal" (and the launcher's own close button)
 // cancels, or null when there's nothing to cancel. The sole entry cell is never
 // cancelable, so it's excluded.

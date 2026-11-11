@@ -7,18 +7,19 @@ const input = (over: Partial<AgentColumnInput> = {}): AgentColumnInput => ({
   body: { cwd: PROJECT },
   resolveDir: (cwd) => (cwd === PROJECT ? cwd : null),
   listenerCount: 1,
+  isSessionId: (id) => /^[0-9a-f-]{36}$/.test(id),
   ...over,
 });
 
 describe("decideAgentColumn", () => {
   it("accepts a directory the host can resolve", () => {
-    expect(decideAgentColumn(input())).toEqual({ ok: true, request: { cwd: PROJECT, prompt: null, label: null, parent: null } });
+    expect(decideAgentColumn(input())).toEqual({ ok: true, request: { cwd: PROJECT, prompt: null, label: null, parent: null, session: null } });
   });
 
   it("trims the prompt and the label", () => {
     const decision = decideAgentColumn(input({ body: { cwd: PROJECT, prompt: " do the thing ", label: " parser " } }));
 
-    expect(decision).toEqual({ ok: true, request: { cwd: PROJECT, prompt: "do the thing", label: "parser", parent: null } });
+    expect(decision).toEqual({ ok: true, request: { cwd: PROJECT, prompt: "do the thing", label: "parser", parent: null, session: null } });
   });
 
   it("requires a cwd", () => {
@@ -49,7 +50,7 @@ describe("decideAgentColumn", () => {
 
 describe("decideAgentColumn: parent (the pane that asked)", () => {
   const PROJECT = "/home/u/project";
-  const input = (body: Record<string, unknown>) => ({ body: { cwd: PROJECT, ...body }, resolveDir: () => PROJECT, listenerCount: 1 });
+  const input = (body: Record<string, unknown>) => ({ body: { cwd: PROJECT, ...body }, resolveDir: () => PROJECT, listenerCount: 1, isSessionId: () => true });
   const parentOf = (body: Record<string, unknown>) => {
     const d = decideAgentColumn(input(body));
     return d.ok ? d.request.parent : d;
@@ -63,5 +64,27 @@ describe("decideAgentColumn: parent (the pane that asked)", () => {
   });
   it("refuses a non-string parent", () => {
     expect(parentOf({ parent: 7 })).toMatchObject({ ok: false, status: 400 });
+  });
+});
+
+// Operator request 2026-11-11: bring a conversation that lives in another window into this grid.
+describe("decideAgentColumn: session (an existing conversation to show)", () => {
+  const SESSION = "7bf43900-71c0-45cb-86ed-049a2bfa0a7a";
+  const input = (body: unknown): AgentColumnInput => ({ body, resolveDir: (cwd) => cwd, listenerCount: 1, isSessionId: (id) => /^[0-9a-f-]{36}$/.test(id) });
+
+  it("carries the session, with or without the tmux prefix", () => {
+    expect(decideAgentColumn(input({ cwd: PROJECT, session: SESSION }))).toMatchObject({ ok: true, request: { session: SESSION } });
+    expect(decideAgentColumn(input({ cwd: PROJECT, session: `mt-${SESSION}` }))).toMatchObject({ ok: true, request: { session: SESSION } });
+  });
+
+  it("refuses something that is not a session id", () => {
+    expect(decideAgentColumn(input({ cwd: PROJECT, session: "session_01FoYhxq" }))).toMatchObject({ ok: false, status: 400 });
+    expect(decideAgentColumn(input({ cwd: PROJECT, session: 7 }))).toMatchObject({ ok: false, status: 400 });
+  });
+
+  it("refuses a first turn, which would wait for a spawn that never comes", () => {
+    const decision = decideAgentColumn(input({ cwd: PROJECT, session: SESSION, prompt: "go" }));
+
+    expect(decision).toMatchObject({ ok: false, status: 400, error: expect.stringContaining("prompt") });
   });
 });

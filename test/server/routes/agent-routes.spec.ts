@@ -50,6 +50,7 @@ function claude(id: string, over: Partial<BroadcastCandidate> = {}): BroadcastCa
 function baseDeps(over: Partial<AgentRouteDeps> = {}): AgentRouteDeps {
   return {
     resolveDir: (cwd) => (cwd === PROJECT || cwd === OTHER ? cwd : null),
+    isSessionId: (id) => /^[0-9a-f-]{36}$/.test(id),
     subscriberCount: () => 1,
     publishToOne: () => true,
     candidates: () => [],
@@ -93,9 +94,9 @@ describe("POST /api/workspace/column", () => {
     await column({ body: { cwd: PROJECT, prompt: "  start on the parser  ", label: "parser" } }, res);
 
     expect(res.statusCode).toBe(200);
-    expect(res.payload).toEqual({ ok: true, cwd: PROJECT, label: "parser", prompt: true });
+    expect(res.payload).toEqual({ ok: true, cwd: PROJECT, label: "parser", prompt: true, session: null });
     // The event carries WHERE, never the text that will auto-run.
-    expect(published).toHaveBeenCalledWith(AGENT_COLUMN_CHANNEL, { cwd: PROJECT, label: "parser", parent: null }, null);
+    expect(published).toHaveBeenCalledWith(AGENT_COLUMN_CHANNEL, { cwd: PROJECT, label: "parser", parent: null, session: null }, null);
     expect(takeAgentPrompt(PROJECT)).toBe("start on the parser");
   });
 
@@ -107,7 +108,7 @@ describe("POST /api/workspace/column", () => {
 
     await column({ body: { cwd: PROJECT, parent: "mt-abc-123" } }, makeRes());
 
-    expect(published).toHaveBeenCalledWith(AGENT_COLUMN_CHANNEL, { cwd: PROJECT, label: null, parent: "abc-123" }, "abc-123");
+    expect(published).toHaveBeenCalledWith(AGENT_COLUMN_CHANNEL, { cwd: PROJECT, label: null, parent: "abc-123", session: null }, "abc-123");
   });
 
   it("rejects a directory the host cannot resolve", async () => {

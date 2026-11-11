@@ -7,6 +7,7 @@ import {
   runningCount,
   addCell,
   addCellWithCwd,
+  addCellForSession,
   setSession,
   setCwd,
   closeCell,
@@ -261,6 +262,24 @@ describe("moveCellToPage (send a column to another page)", () => {
     expect(pageCount(after.cells.length)).toBe(1);
     expect(after.page).toBe(0); // clamped off the vanished page
     expect(after.expanded).toBe(PAGE_SIZE); // the moved cell is still the zoomed one
+  });
+});
+
+describe("addCellForSession (an existing session brought into this grid)", () => {
+  it("seats the session right beside the pane that asked, linked to it", () => {
+    const base = make(running(3));
+    const asker = base.cells[0].uid;
+
+    const { state: s, uid } = addCellForSession(base, "sess-x", "/proj/a", "moved", asker);
+
+    expect(s.cells[1]).toMatchObject({ uid, session: "sess-x", cwd: "/proj/a", name: "moved", parent: asker });
+  });
+
+  it("appends when no pane asked", () => {
+    const { state: s, uid } = addCellForSession(make(running(2)), "sess-x", "/proj/a");
+
+    expect(s.cells.at(-1)).toMatchObject({ uid, session: "sess-x", cwd: "/proj/a" });
+    expect(s.cells.at(-1)?.parent).toBeUndefined();
   });
 });
 

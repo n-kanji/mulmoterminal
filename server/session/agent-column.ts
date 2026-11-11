@@ -13,6 +13,9 @@ export interface AgentColumnRequest {
    *  with or without the tmux `mt-` prefix, because `tmux display-message -p '#{session_name}'`
    *  is how a pane learns its own id and that is what it prints. */
   parent: string | null;
+  /** An existing session to show in the column instead of starting one (operator request
+   *  2026-11-11), or null. Same `mt-` tolerance as `parent`. */
+  session: string | null;
 }
 
 export type AgentColumnDecision = { ok: true; request: AgentColumnRequest } | { ok: false; status: number; error: string };
@@ -26,6 +29,10 @@ export interface AgentColumnInput {
   /** Browsers subscribed to the column channel. The grid is browser state, so with none
    *  listening nothing can open the cell and the caller must be told, not left waiting. */
   listenerCount: number;
+  /** Whether a string has the shape of a session id. Only the shape: a session that outlived
+   *  a restart lives in tmux and in no registry here, so "known to this process" would refuse
+   *  exactly the conversations this is for. */
+  isSessionId: (id: string) => boolean;
 }
 
 /** Same shape as decideLaunchTerminal's refusal, and for the same reason: "no browser is
@@ -47,7 +54,9 @@ function optionalText(value: unknown, max: number, field: string): { ok: true; t
   return { ok: true, text: text || null };
 }
 
-export function decideAgentColumn({ body, resolveDir, listenerCount }: AgentColumnInput): AgentColumnDecision {
+const withoutTmuxPrefix = (id: string | null): string | null => (id?.startsWith(TMUX_PREFIX) ? id.slice(TMUX_PREFIX.length) || null : id);
+
+export function decideAgentColumn({ body, resolveDir, listenerCount, isSessionId }: AgentColumnInput): AgentColumnDecision {
   const record = isRecord(body) ? body : {};
   const requested = typeof record.cwd === "string" ? record.cwd.trim() : "";
   if (!requested) return { ok: false, status: 400, error: "cwd is required (an absolute path to an existing directory)" };
@@ -60,11 +69,17 @@ export function decideAgentColumn({ body, resolveDir, listenerCount }: AgentColu
   if (!label.ok) return { ok: false, status: 400, error: label.error };
   const parent = optionalText(record.parent, MAX_PARENT, "parent");
   if (!parent.ok) return { ok: false, status: 400, error: parent.error };
-  const parentId = parent.text?.startsWith(TMUX_PREFIX) ? parent.text.slice(TMUX_PREFIX.length) || null : parent.text;
+  const session = optionalText(record.session, MAX_PARENT, "session");
+  if (!session.ok) return { ok: false, status: 400, error: session.error };
+  const sessionId = withoutTmuxPrefix(session.text);
+  if (sessionId && !isSessionId(sessionId)) return { ok: false, status: 400, error: `session is not a session id: ${sessionId}` };
+  // The first turn is typed at SPAWN, and showing an existing session spawns nothing — the
+  // text would sit in the queue and ambush the next column opened in this directory.
+  if (sessionId && prompt.text) return { ok: false, status: 400, error: "prompt cannot be combined with session: an existing session is shown, not started" };
 
   // Checked last so a malformed request is told what is wrong with it rather than about the
   // browser, and asked BEFORE publishing: a fire-and-forget publish cannot report delivery,
   // so "nobody was there" would otherwise be indistinguishable from success.
   if (listenerCount < 1) return { ok: false, status: 409, error: NO_GRID_ERROR };
-  return { ok: true, request: { cwd, prompt: prompt.text, label: label.text, parent: parentId } };
+  return { ok: true, request: { cwd, prompt: prompt.text, label: label.text, parent: withoutTmuxPrefix(parent.text), session: sessionId } };
 }
