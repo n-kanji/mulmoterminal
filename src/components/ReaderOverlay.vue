@@ -60,10 +60,17 @@ const remembered = (key: string, allowed: readonly string[], fallback: string): 
 };
 const view = ref<View>(remembered(VIEW_KEY, ["recent", "grouped"], "recent") as View);
 const sortKey = ref<SortKey>(remembered(SORT_KEY, ["created", "modified"], "created") as SortKey);
-watch([view, sortKey], ([v, k]) => {
+// The index folds down to a narrow rail so the brief gets the full width (operator request
+// 2026-11-16). The rail stays rather than the index vanishing: the way back has to be on
+// screen even when no brief is open and the doc header (the other obvious home for the
+// button) is not rendered.
+const INDEX_KEY = "reader:index";
+const indexOpen = ref(remembered(INDEX_KEY, ["open", "closed"], "open") === "open");
+watch([view, sortKey, indexOpen], ([v, k, open]) => {
   try {
     localStorage.setItem(VIEW_KEY, v);
     localStorage.setItem(SORT_KEY, k);
+    localStorage.setItem(INDEX_KEY, open ? "open" : "closed");
   } catch {
     // per-browser convenience only
   }
@@ -424,9 +431,42 @@ const when = (ms: number): string => {
 <template>
   <div v-if="isOpen" class="fixed inset-x-0 top-10 bottom-0 z-50 flex bg-deep" role="region" aria-label="Reader">
     <!-- Index -->
-    <aside class="flex w-[320px] flex-none flex-col border-r border-border bg-panel">
-      <div class="flex flex-none flex-col gap-2 border-b border-border px-3 py-2">
+    <aside class="flex flex-none flex-col border-r border-border bg-panel" :class="indexOpen ? 'w-[320px]' : 'w-[36px]'">
+      <!-- Folded: a rail with the way back, and what is waiting. The index below is hidden,
+           not unmounted, so it comes back at the scroll position it was left at. -->
+      <div v-if="!indexOpen" class="flex flex-col items-center gap-2 py-2">
+        <button
+          type="button"
+          class="flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-[18px] text-secondary hover:bg-hover hover:text-fg"
+          title="Show the list of briefs"
+          aria-label="Show the list of briefs"
+          :aria-expanded="false"
+          @click="indexOpen = true"
+        >
+          <span class="material-symbols-outlined">left_panel_open</span>
+        </button>
+        <span v-if="counts.unread" class="rounded-full bg-accent-bg px-1.5 text-[10.5px] font-semibold text-on-accent" :title="`${counts.unread} unread`">{{
+          counts.unread
+        }}</span>
+        <span
+          v-if="counts.awaiting"
+          class="rounded-full bg-amber/20 px-1.5 text-[10.5px] font-semibold text-amber"
+          :title="`${counts.awaiting} awaiting Claude`"
+          >{{ counts.awaiting }}</span
+        >
+      </div>
+      <div v-show="indexOpen" class="flex flex-none flex-col gap-2 border-b border-border px-3 py-2">
         <div class="flex items-center gap-2">
+          <button
+            type="button"
+            class="-ml-1 flex h-[24px] w-[24px] flex-none cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-[18px] text-secondary hover:bg-hover hover:text-fg"
+            title="Hide the list of briefs"
+            aria-label="Hide the list of briefs"
+            :aria-expanded="true"
+            @click="indexOpen = false"
+          >
+            <span class="material-symbols-outlined">left_panel_close</span>
+          </button>
           <span class="text-[14px] font-[650] text-fg">Reader</span>
           <span class="text-[11px] text-muted">{{ counts.all }} briefs</span>
           <span class="flex-auto" />
@@ -495,7 +535,7 @@ const when = (ms: number): string => {
         <p v-if="rescanNote" class="m-0 text-[11px] text-secondary">{{ rescanNote }}</p>
         <p v-if="error" class="m-0 text-[11px] text-amber">{{ error }}</p>
       </div>
-      <div class="min-h-0 flex-1 overflow-y-auto">
+      <div v-show="indexOpen" class="min-h-0 flex-1 overflow-y-auto">
         <p v-if="!loading && !docs.length" class="px-3 py-8 text-center text-[12px] text-muted">
           No briefs yet. Claude registers each one it writes; press Rescan to find the ones written before.
         </p>
