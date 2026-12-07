@@ -8,6 +8,9 @@ import {
   addCell,
   addCellWithCwd,
   addCellForSession,
+  addCellOnPage,
+  releasePending,
+  MAX_PAGES,
   setSession,
   setCwd,
   closeCell,
@@ -280,6 +283,157 @@ describe("addCellForSession (an existing session brought into this grid)", () =>
 
     expect(s.cells.at(-1)).toMatchObject({ uid, session: "sess-x", cwd: "/proj/a" });
     expect(s.cells.at(-1)?.parent).toBeUndefined();
+  });
+});
+
+// Operator request 2026-12-07: a session that lives OUTSIDE the grid (the private standing
+// session) opens its columns on a page of its own, so the page in front of the operator does
+// not fill up with panes they did not open.
+describe("addCellOnPage (a column asked for on a named page)", () => {
+  const pinned = (cells: Cell[], pages: number[], extra: Partial<GridState> = {}): GridState => {
+    const meta: PageMeta[] = [];
+    for (const p of pages) {
+      while (meta.length <= p) meta.push({});
+      meta[p] = { pinned: true };
+    }
+    return reserveSlots(make(cells, { pages: meta, ...extra }));
+  };
+  const pageOf = (s: GridState, uid: number) => Math.floor(s.cells.findIndex((c) => c.uid === uid) / PAGE_SIZE);
+  const realOn = (s: GridState, page: number) => realCells(pageSlice(s.cells, page)).map((c) => c.uid);
+
+  it("takes a free slot on a page that exists, and leaves the page on screen alone", () => {
+    // Three sealed pages of 2 + 1 + 1 columns, the operator on the first.
+    const three = { ...moveCellToPage(moveCellToPage(make([...running(2), cell(50, U(5)), cell(60, U(6))], { nextUid: 100 }), 50, 1), 60, 2), page: 0 };
+    expect(pageCount(three.cells.length)).toBe(3);
+
+    const { state: s, uid } = addCellOnPage(three, 2, "/proj/private", "errand");
+
+    expect(uid).toBeGreaterThanOrEqual(0);
+    expect(pageOf(s, uid)).toBe(2);
+    expect(s.cells.find((c) => c.uid === uid)).toMatchObject({ session: null, cwd: "/proj/private", name: "errand" });
+    expect(s.page).toBe(0);
+    // Nobody else moved.
+    expect(realOn(s, 0)).toEqual(realOn(three, 0));
+    expect(realOn(s, 1)).toEqual(realOn(three, 1));
+    expect(realOn(s, 2)).toEqual([...realOn(three, 2), uid]);
+  });
+
+  it("joins the last page when that is the one named and it still has room", () => {
+    const base = make(running(PAGE_SIZE * 2 + 3));
+
+    const { state: s, uid } = addCellOnPage(base, 2, "/proj/private");
+
+    expect(s.cells.at(-1)?.uid).toBe(uid);
+    expect(pageOf(s, uid)).toBe(2);
+    expect(s.page).toBe(0);
+    expect(s.pages).toBeUndefined(); // nothing was sealed to do it
+  });
+
+  it("creates the page when the grid does not reach it yet, sealing the pages before it", () => {
+    const base = make(running(3));
+
+    const { state: s, uid } = addCellOnPage(base, 2, "/proj/private");
+
+    expect(pageCount(s.cells.length)).toBe(3);
+    expect(pageOf(s, uid)).toBe(2);
+    expect(realOn(s, 0)).toEqual([0, 1, 2]);
+    expect(realOn(s, 1)).toEqual([]);
+    expect(isPagePinned(s, 2)).toBe(true);
+    expect(s.page).toBe(0);
+    // A second one lands beside the first, not on yet another page.
+    const again = addCellOnPage(setSession(s, uid, U(9)), 2, "/proj/other");
+    expect(pageCount(again.state.cells.length)).toBe(3);
+    expect(realOn(again.state, 2)).toEqual([uid, again.uid]);
+  });
+
+  it("goes to the pages after it when the named page is full, never pushing a column off a page", () => {
+    // Page 0 full and sealed, page 1 elastic with room.
+    const base = pinned(running(PAGE_SIZE + 2), [0]);
+
+    const { state: s, uid } = addCellOnPage(base, 0, "/proj/private");
+
+    expect(realOn(s, 0)).toEqual(realOn(base, 0));
+    expect(pageOf(s, uid)).toBe(1);
+    expect(s.cells.at(-1)?.uid).toBe(uid);
+  });
+
+  it("opens a new last page when every page from the named one on is full", () => {
+    const base = pinned(running(PAGE_SIZE * 2), [1]);
+
+    const { state: s, uid } = addCellOnPage(base, 0, "/proj/private");
+
+    expect(realOn(s, 0)).toEqual(realOn(base, 0));
+    expect(realOn(s, 1)).toEqual(realOn(base, 1));
+    expect(pageOf(s, uid)).toBe(2);
+  });
+
+  it("stays in front of an open launch form on that page, so the form is still the last column", () => {
+    const base = make([...running(2), cell(7)], { nextUid: 8 });
+
+    const { state: s, uid } = addCellOnPage(base, 0, "/proj/private");
+
+    expect(s.cells.map((c) => c.uid)).toEqual([0, 1, uid, 7]);
+    expect(cancelableLaunchUid(s)).toBe(7);
+    expect(cancelableLaunchUid(setSession(s, uid, U(9)))).toBe(7);
+  });
+
+  it("does not leave a zoom, and seats an existing session the same way", () => {
+    const base = make(running(3), { expanded: 1 });
+
+    const { state: s, uid } = addCellOnPage(base, 1, "/proj/private", "moved", U(8));
+
+    expect(s.expanded).toBe(1);
+    expect(s.cells.find((c) => c.uid === uid)).toMatchObject({ session: U(8), cwd: "/proj/private", name: "moved" });
+    expect(pageOf(s, uid)).toBe(1);
+  });
+
+  // Review 2026-12-07: until its session arrives the column looked like an abandoned launch
+  // form, so the next tab click (switchPage drops the trailing form) deleted it mid-launch,
+  // "+ Terminal" cancelled it, and a preset chip retargeted it and dragged the view to its page.
+  it("is not a launch form while it starts: a tab click, + Terminal and a chip all leave it alone", () => {
+    const { state: s, uid } = addCellOnPage(make(running(3)), 2, "/proj/private");
+    const there = (after: GridState) => after.cells.find((c) => c.uid === uid);
+
+    expect(cancelableLaunchUid(s)).toBeNull();
+    expect(cancelableLaunchUids(s)).toEqual([]);
+    expect(there(switchPage(s, 1))).toMatchObject({ cwd: "/proj/private" });
+    expect(there(addCell(s))).toMatchObject({ cwd: "/proj/private" });
+    const chip = addCellWithCwd(s, "/proj/chip");
+    expect(chip.uid).not.toBe(uid);
+    expect(there(chip.state)).toMatchObject({ cwd: "/proj/private" });
+    expect(chip.state.page).toBe(0);
+  });
+
+  it("stops waiting when the session arrives, or when the launch is given up on", () => {
+    const { state: s, uid } = addCellOnPage(make(running(3)), 2, "/proj/private");
+    expect(s.cells.find((c) => c.uid === uid)?.pending).toBe(true);
+    expect(setSession(s, uid, U(9)).cells.find((c) => c.uid === uid)).not.toHaveProperty("pending");
+    // Given up on: an ordinary launch form from here, which its own close button can remove.
+    const released = releasePending(s, uid);
+    expect(released.cells.find((c) => c.uid === uid)).not.toHaveProperty("pending");
+    expect(cancelableLaunchUids(released)).toEqual([uid]);
+    // An existing session seated on a page was never waiting for anything.
+    expect(addCellOnPage(make(running(3)), 1, "/p", null, U(8)).state.cells.at(-1)).not.toHaveProperty("pending");
+  });
+
+  it("never opens a page past the last one the grid may have", () => {
+    // Every page sealed and full except for one closed column on the first: there is room for
+    // a terminal, but none from page 2 on, and no ninth page to start.
+    const full = closeCell(pinned(running(MAX_TERMINALS), [MAX_PAGES - 1]), 0);
+    expect(runningCount(full.cells)).toBe(MAX_TERMINALS - 1);
+
+    expect(addCellOnPage(full, 1, "/p")).toEqual({ state: full, uid: -1 });
+    expect(addCellOnPage(full, 0, "/p").uid).toBeGreaterThanOrEqual(0);
+  });
+
+  it("refuses a page the grid cannot have, and a full grid", () => {
+    const base = make(running(3));
+    expect(addCellOnPage(base, MAX_PAGES, "/p").uid).toBe(-1);
+    expect(addCellOnPage(base, -1, "/p").uid).toBe(-1);
+    expect(addCellOnPage(base, 1.5, "/p").uid).toBe(-1);
+    expect(addCellOnPage(base, 1, "/p").state.cells).not.toBe(base.cells);
+    const full = make(running(MAX_TERMINALS));
+    expect(addCellOnPage(full, 2, "/p")).toEqual({ state: full, uid: -1 });
   });
 });
 

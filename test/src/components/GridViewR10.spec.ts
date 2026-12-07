@@ -3,7 +3,7 @@ import { mount, flushPromises } from "@vue/test-utils";
 import { PRESET_UNDO_MS } from "../../../src/components/presetUndo";
 import { TYPING_HOLD_MS, XTERM_TEXTAREA_CLASS } from "../../../src/composables/useTypingHold";
 import { openAgentColumn } from "../../../src/composables/useAgentColumn";
-import type { Cell } from "../../../src/components/gridTabs";
+import { PAGE_SIZE, type Cell } from "../../../src/components/gridTabs";
 
 // R10, the three parts that live in GridView: the preset-removal undo, the auto sort held under
 // a cursor mid-sentence, and the agent API's `label` landing on the column it opened.
@@ -59,7 +59,7 @@ const ToolbarStub = {
 // The grid, reduced to the cells it is asked to render (their order is what this suite reads).
 const GridStub = {
   name: "TerminalGrid",
-  props: ["cells", "listRows", "expandedUid", "groups"],
+  props: ["cells", "listRows", "expandedUid", "groups", "backgroundCells"],
   emits: ["status", "session"],
   template: '<div class="grid-stub" />',
 };
@@ -225,6 +225,71 @@ describe("a column opened by the agent self-drive API", () => {
     expect(after[at - 1]?.uid).toBe(parentUid);
     const groups = grid(w).props("groups") as Record<number, { parent: string | null }>;
     expect(groups[after[at]?.uid ?? -1]?.parent).toBeTruthy();
+  });
+
+  // Operator request 2026-12-07. The grid stub shows two things: `cells` is what is on screen,
+  // `backgroundCells` is what is started without being shown.
+  it("opens a column asked onto another page there, without leaving the page on screen", async () => {
+    const w = await mountGrid();
+    const before = renderedUids(w);
+    openAgentColumn({ cwd: "/w/errand", label: "errand", page: 3 });
+    await flushPromises();
+    // Still the same page, with the same columns on it.
+    expect(renderedUids(w)).toEqual(before);
+    // Started off screen, because a column on a page nobody is looking at is not mounted.
+    const background = grid(w).props("backgroundCells") as Cell[];
+    expect(background).toHaveLength(1);
+    expect(background[0]).toMatchObject({ cwd: "/w/errand", name: "errand" });
+    // Its session arrives: it is an ordinary column of page 3 from here on.
+    grid(w).vm.$emit("session", background[0].uid, "99999999-2222-4333-8444-555555555555");
+    await flushPromises();
+    expect(grid(w).props("backgroundCells")).toEqual([]);
+    expect(renderedUids(w)).toEqual(before);
+    // What was saved: the operator is still on the first page, the column sits on the third.
+    const saved = JSON.parse(localStorage.getItem("grid_v2") ?? "{}") as { page: number; cells: Cell[] };
+    expect(saved.page).toBe(0);
+    expect(Math.floor(saved.cells.findIndex((c) => c.cwd === "/w/errand") / PAGE_SIZE)).toBe(2);
+  });
+
+  // Review 2026-12-07: asked onto the page that IS on screen, it still starts off screen and
+  // joins the page when its session arrives — one path, so where it launches never depends on
+  // a reading of the display order (which a typing hold rearranges).
+  it("starts off screen even when the page asked for is the one on screen", async () => {
+    const w = await mountGrid();
+    const before = renderedUids(w);
+    openAgentColumn({ cwd: "/w/here", label: null, page: 1 });
+    await flushPromises();
+    expect(renderedUids(w)).toEqual(before);
+    const [starting] = grid(w).props("backgroundCells") as Cell[];
+    grid(w).vm.$emit("session", starting.uid, "88888888-2222-4333-8444-555555555555");
+    await flushPromises();
+    // (Ahead of the page's open launch form, which stays the last column.)
+    expect(renderedUids(w)).toEqual([starting.uid, ...before]);
+  });
+
+  it("releases a column whose launch never reported a session, as a form on its page", async () => {
+    vi.useFakeTimers();
+    const w = await mountGrid();
+    openAgentColumn({ cwd: "/w/stuck", label: null, page: 1 });
+    await flushPromises();
+    expect(grid(w).props("backgroundCells")).toHaveLength(1);
+    vi.advanceTimersByTime(30_000);
+    await flushPromises();
+    expect(grid(w).props("backgroundCells")).toEqual([]);
+    expect((grid(w).props("cells") as Cell[]).some((c) => c.cwd === "/w/stuck")).toBe(true);
+  });
+
+  it("keeps the old placement for a page-less request, and for one whose parent is in this grid", async () => {
+    const w = await mountGrid();
+    const parentId = "11111111-2222-4333-8444-555555555555";
+    const parentUid = (grid(w).props("cells") as Cell[])[0].uid;
+    grid(w).vm.$emit("session", parentUid, parentId);
+    await flushPromises();
+    openAgentColumn({ cwd: "/w/worker", label: "worker-3", parent: parentId, page: 3 });
+    await flushPromises();
+    const after = grid(w).props("cells") as Cell[];
+    expect(after.find((c) => c.cwd === "/w/worker")?.parent).toBe(parentUid);
+    expect(grid(w).props("backgroundCells")).toEqual([]);
   });
 
   it("leaves a column unnamed when the request carried no label", async () => {

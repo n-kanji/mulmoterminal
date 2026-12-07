@@ -10,6 +10,7 @@
 // Fork-local (iTerm2 mode). There is no MulmoClaude counterpart to match these paths
 // against — MulmoClaude has no terminal grid, so nothing there owns "open a column".
 import { isRecord } from "./isRecord.js";
+import { MAX_PAGES } from "./gridLimits.js";
 
 /** The pub/sub channel the grid listens on for "open a column here" requests. The grid is
  *  browser state, so the host cannot open a cell itself — it asks whichever tab is connected,
@@ -34,14 +35,24 @@ export interface AgentColumnEvent {
    *  2026-11-11), or null. A conversation that ended up in another window's grid — or in none —
    *  is brought into this one; the cell attaches to it exactly as it would after a reload. */
   session?: string | null;
+  /** The page the column goes to (operator request 2026-12-07), or null for "wherever a column
+   *  normally lands". The number ON THE TAB — 1 is the first page — because the caller is a
+   *  person's standing instruction ("my errands go on the third page"), not code holding an
+   *  index. For a caller that is not in the grid at all, so it has no pane to sit beside; a
+   *  `parent` this grid holds still wins, and the column goes beside it as before. The grid
+   *  does not switch to that page: the column is started where the operator is not looking. */
+  page?: number | null;
 }
+
+/** A page number as it travels on the wire: the tab's own number, 1..MAX_PAGES. */
+export const isAgentColumnPage = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= MAX_PAGES;
 
 export const agentColumnEventOf = (data: unknown): AgentColumnEvent | null => {
   if (!isRecord(data)) return null;
-  const { cwd, label, parent, session } = data;
+  const { cwd, label, parent, session, page } = data;
   if (typeof cwd !== "string" || !cwd) return null;
   const text = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
-  return { cwd, label: text(label), parent: text(parent), session: text(session) };
+  return { cwd, label: text(label), parent: text(parent), session: text(session), page: isAgentColumnPage(page) ? page : null };
 };
 
 /** POST /api/workspace/column answers with this on success. `prompt` says whether a first
@@ -54,6 +65,10 @@ export interface AgentColumnResponse {
   prompt: boolean;
   /** The existing session the column was asked to show, or null for a new one. */
   session: string | null;
+  /** The page the column was asked onto (the tab's number), or null. What was ASKED: the grid
+   *  places it and cannot answer back, so a full page that sent the column onward is not
+   *  reported here. */
+  page: number | null;
 }
 
 /** Why a running session did NOT receive a broadcast. "working" is the safety rule: typing

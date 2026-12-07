@@ -94,9 +94,9 @@ describe("POST /api/workspace/column", () => {
     await column({ body: { cwd: PROJECT, prompt: "  start on the parser  ", label: "parser" } }, res);
 
     expect(res.statusCode).toBe(200);
-    expect(res.payload).toEqual({ ok: true, cwd: PROJECT, label: "parser", prompt: true, session: null });
+    expect(res.payload).toEqual({ ok: true, cwd: PROJECT, label: "parser", prompt: true, session: null, page: null });
     // The event carries WHERE, never the text that will auto-run.
-    expect(published).toHaveBeenCalledWith(AGENT_COLUMN_CHANNEL, { cwd: PROJECT, label: "parser", parent: null, session: null }, null);
+    expect(published).toHaveBeenCalledWith(AGENT_COLUMN_CHANNEL, { cwd: PROJECT, label: "parser", parent: null, session: null, page: null }, null);
     expect(takeAgentPrompt(PROJECT)).toBe("start on the parser");
   });
 
@@ -108,7 +108,30 @@ describe("POST /api/workspace/column", () => {
 
     await column({ body: { cwd: PROJECT, parent: "mt-abc-123" } }, makeRes());
 
-    expect(published).toHaveBeenCalledWith(AGENT_COLUMN_CHANNEL, { cwd: PROJECT, label: null, parent: "abc-123", session: null }, "abc-123");
+    expect(published).toHaveBeenCalledWith(AGENT_COLUMN_CHANNEL, { cwd: PROJECT, label: null, parent: "abc-123", session: null, page: null }, "abc-123");
+  });
+
+  // Operator request 2026-12-07: the private standing session opens its columns on a page of
+  // its own. The number travels to the grid untouched and is echoed to the caller.
+  it("passes the requested page to the grid and echoes it", async () => {
+    const published = vi.fn(() => true);
+    const { column } = mountAndCapture(baseDeps({ publishToOne: published }));
+    const res = makeRes();
+
+    await column({ body: { cwd: PROJECT, page: 3 } }, res);
+
+    expect(res.payload).toMatchObject({ ok: true, page: 3 });
+    expect(published).toHaveBeenCalledWith(AGENT_COLUMN_CHANNEL, { cwd: PROJECT, label: null, parent: null, session: null, page: 3 }, null);
+  });
+
+  it("refuses a page that is not a tab number, and queues nothing", async () => {
+    const { column } = mountAndCapture(baseDeps());
+    const res = makeRes();
+
+    await column({ body: { cwd: PROJECT, prompt: "go", page: 0 } }, res);
+
+    expect(res.statusCode).toBe(400);
+    expect(queuedAgentPromptCount()).toBe(0);
   });
 
   it("rejects a directory the host cannot resolve", async () => {

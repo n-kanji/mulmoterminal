@@ -12,6 +12,8 @@ import {
   addCellWithCwd,
   setSession,
   addCellForSession,
+  addCellOnPage,
+  releasePending,
   setPageAccount,
   addPage,
   MAX_PAGES,
@@ -237,7 +239,10 @@ const displayCells = computed(() => (zoomedUid(state.value) !== null ? orderedCe
 // What actually gets rendered. A pinned page holds its width open with reserved slots (R1);
 // they are page structure, not terminals, so they stay in `orderedCells` — where every page
 // calculation reads their index — and are dropped here, letting the surviving columns widen.
-const renderCells = computed(() => realCells(displayCells.value));
+// The uids being started off screen (see launchInBackground). Held out of the page until their
+// session arrives, so a cell is never mounted in two places at once.
+const backgroundLaunch = ref<number[]>([]);
+const renderCells = computed(() => realCells(displayCells.value).filter((c) => !backgroundLaunch.value.includes(c.uid)));
 // Which page each cell belongs to for ACCOUNT purposes (2026-09-14), keyed by uid. Read off
 // `orderedCells` — the order the grid is actually laid out in — because that is the only place
 // the answer is true in every mode: the auto sort floats a waiting cell across page boundaries,
@@ -245,8 +250,12 @@ const renderCells = computed(() => realCells(displayCells.value));
 // page" and the stamp from another is how a pane ends up running as X and labelled Y.
 const pageAccountByUid = computed(() => {
   const map: Record<number, string> = {};
+  // A column starting off screen is laid out nowhere yet, so its page is the one it was PLACED
+  // on. The ordered list cannot say: a typing hold parks a uid it has not seen at the very end,
+  // which would start the column on the last page's login.
+  const placedAt = new Map(backgroundLaunch.value.map((uid) => [uid, state.value.cells.findIndex((c) => c.uid === uid)]));
   orderedCells.value.forEach((cell, at) => {
-    const account = pageAccount(state.value, pageOfIndex(at));
+    const account = pageAccount(state.value, pageOfIndex(placedAt.get(cell.uid) ?? at));
     if (account) map[cell.uid] = account;
   });
   return map;
@@ -465,7 +474,11 @@ const onSession = (uid: number, id: string) => {
   // 2026-09-14: freeze the account this pane launched on, from ITS page. Done here because
   // this is the one point every live cell passes through, and because a stamp written any
   // earlier would describe a cell that had not started a process yet.
-  state.value = stampAccount(setSession(state.value, uid, id), uid, pageAccountByUid.value[uid] ?? null);
+  // Read BEFORE the background launch ends: while it lasts the account comes from where the
+  // column was placed, which is what it actually connected with.
+  const account = pageAccountByUid.value[uid] ?? null;
+  endBackgroundLaunch(uid);
+  state.value = stampAccount(setSession(state.value, uid, id), uid, account);
 };
 
 // Fork-local (iTerm2 mode): a preset chip in the permanent strip — one click opens a new
@@ -478,6 +491,37 @@ function onQuickLaunch(path: string, name?: string | null, parentUid?: number) {
   state.value = next.state;
   quickLaunchUid.value = next.uid;
 }
+
+// A column asked onto a page nobody is looking at (operator request 2026-12-07). The grid only
+// mounts the page on screen, and a cell starts its session when it mounts — so a column placed
+// on another page WITHOUT switching to it would sit there unstarted until the operator went to
+// look, its first turn expiring in the host's queue meanwhile (agent-prompt-queue's TTL), and a
+// reload would drop it (a cell with no session is not saved). So these cells are mounted off
+// screen (TerminalGrid's `backgroundCells`) just long enough to launch; once the session id
+// arrives the cell is an ordinary off-page column, its connection kept by the pool like any
+// column on a page that was looked at and left.
+// A launch that never reports a session (claude missing, the directory refused) must not hide
+// the column for good: after the window it is released to its page, where it shows what went
+// wrong like any other cell.
+const BACKGROUND_LAUNCH_MS = 30_000;
+const backgroundTimers = new Map<number, ReturnType<typeof setTimeout>>();
+const backgroundCells = computed(() => state.value.cells.filter((c) => !isHole(c) && backgroundLaunch.value.includes(c.uid)));
+function endBackgroundLaunch(uid: number) {
+  clearTimeout(backgroundTimers.get(uid));
+  backgroundTimers.delete(uid);
+  if (backgroundLaunch.value.includes(uid)) backgroundLaunch.value = backgroundLaunch.value.filter((u) => u !== uid);
+}
+function launchInBackground(uid: number) {
+  backgroundLaunch.value = [...backgroundLaunch.value, uid];
+  backgroundTimers.set(
+    uid,
+    setTimeout(() => {
+      endBackgroundLaunch(uid);
+      state.value = releasePending(state.value, uid);
+    }, BACKGROUND_LAUNCH_MS),
+  );
+}
+onBeforeUnmount(() => backgroundTimers.forEach((t) => clearTimeout(t)));
 
 // Fork-local (iTerm2 mode, R12): a cell's Fork button — open the branch in the column beside
 // it, already running. It rides the SAME one-shot auto-launch as the preset chip: there is
@@ -795,11 +839,30 @@ const parentUidOf = (session: string | null | undefined): number | undefined =>
 // A request naming a `session` shows that existing session instead of starting one. Already
 // in this grid means it is REVEALED, never seated twice — a second cell on the same session
 // would detach the first.
-function onAgentColumn({ cwd, label, parent, session }: AgentColumnEvent): void {
-  if (!session) return onQuickLaunch(cwd, label, parentUidOf(parent));
+// `page` (2026-12-07) is for a caller with no pane here to sit beside: the column goes onto the
+// page it names — the tab's number, so one more than the index — and the view stays where it
+// is. A parent this grid holds still wins; that column belongs beside its parent.
+function onAgentColumn({ cwd, label, parent, session, page }: AgentColumnEvent): void {
+  const parentUid = parentUidOf(parent);
+  if (page && parentUid === undefined) return onAgentColumnOnPage(page - 1, cwd, label ?? null, session ?? null);
+  if (!session) return onQuickLaunch(cwd, label, parentUid);
   if (state.value.cells.some((c) => c.session === session)) return onRevealSession(session);
-  const next = addCellForSession(state.value, session, cwd, label, parentUidOf(parent));
+  const next = addCellForSession(state.value, session, cwd, label, parentUid);
   if (next.uid >= 0) state.value = next.state;
+}
+function onAgentColumnOnPage(page: number, cwd: string, label: string | null, session: string | null): void {
+  // Already here: one session cannot sit in two cells, and it is left on the page it is on —
+  // moving a column the operator placed is not what "open it on page 3" asks for.
+  if (session && state.value.cells.some((c) => c.session === session)) return;
+  const next = addCellOnPage(state.value, page, cwd, label, session);
+  if (next.uid < 0) return; // grid full
+  state.value = next.state;
+  if (session) return; // an existing session attaches when its page is looked at, like after a reload
+  // Always started off screen, even when its page is the one on screen: it joins the page the
+  // moment its session arrives (TerminalGrid moves the same cell, it does not restart it). One
+  // path, so where it launches never rests on reading the display order, which a typing hold
+  // rearranges.
+  launchInBackground(next.uid);
 }
 onActivated(() => (offAgentColumn = registerAgentColumnHandler(onAgentColumn)));
 // Which tab the host sends that request to (operator report 2026-11-11): the one whose grid
@@ -1143,6 +1206,7 @@ function configureAppearance() {
         :groups="groups"
         :expanded-uid="expandedUid"
         :auto-launch-uid="quickLaunchUid"
+        :background-cells="backgroundCells"
         :list-rows="listRows"
         :cancel-uids="cancelUids"
         :default-cwd="defaultCwd"

@@ -68,6 +68,10 @@ const props = defineProps<{
   // Fork-local (iTerm2 mode): the cell a toolbar preset chip just opened; that cell
   // auto-launches claude in its cwd on mount (TerminalCell's autoLaunch).
   autoLaunchUid?: number | null;
+  // Cells to START without showing (operator request 2026-12-07): columns an agent asked onto a
+  // page that is not on screen. Never part of `cells`. They are mounted off screen, launch like
+  // an auto-launch cell, and GridView takes them out of this list once they report a session.
+  backgroundCells?: Cell[];
   // Page-move (operator request 2026-08-25): per-cell "send to another page" targets, decided by GridView against the FULL cell
   // list (same reason as canUp/canDown above — this component only sees the page's slice).
   // Absent / empty = the cell has nowhere to go and shows no page menu.
@@ -269,6 +273,18 @@ const mounted = ref(false);
 onMounted(() => (mounted.value = true));
 const zoomed = computed(() => props.expandedUid !== null && mounted.value);
 
+// Where the background cells are mounted (see `backgroundCells`). They ride the SAME v-for as
+// the page's cells, teleported out of the grid the way the zoomed cell is, for two reasons: a
+// cell here is wired exactly like a cell on the page, with no second copy of that binding list
+// to drift; and a cell that leaves this list for the page (its session arrived and its page is
+// the one on screen) keeps its key, so it is moved, not started a second time.
+const backgroundHost = ref<HTMLElement | null>(null);
+const background = computed(() => (mounted.value ? (props.backgroundCells ?? []) : []));
+const backgroundUids = computed(() => new Set(background.value.map((c) => c.uid)));
+const mountedCells = computed(() => (background.value.length ? [...props.cells, ...background.value] : props.cells));
+const teleportTarget = (uid: number) => (backgroundUids.value.has(uid) ? backgroundHost.value : zoomMain.value);
+const teleported = (uid: number) => backgroundUids.value.has(uid) || (zoomed.value && uid === props.expandedUid);
+
 const stage = ref<HTMLElement | null>(null);
 // The cells currently flying between slots. Also gates the stylesheet: the cells not in
 // flight fade in under them, and the stage stops taking clicks until the batch lands.
@@ -430,12 +446,15 @@ watch(
       </div>
     </aside>
     <div ref="zoomMain" class="zoom-main" />
+    <!-- Cells being started off screen. `inert`: a terminal that grabbed the cursor on attach
+         from here would take the keyboard away from the pane the operator is typing in. -->
+    <div ref="backgroundHost" class="background-launch" aria-hidden="true" inert />
     <div class="grid" :style="gridStyle">
-      <template v-for="cell in cells" :key="cell.uid">
+      <template v-for="cell in mountedCells" :key="cell.uid">
         <!-- The block line standing before this column (2026-08-26). Not teleported: it
              belongs to the grid's track template, never to the zoomed slot. -->
         <GridSeparator
-          v-if="separatorBefore(cell.uid)"
+          v-if="!backgroundUids.has(cell.uid) && separatorBefore(cell.uid)"
           :id="separatorBefore(cell.uid)!.id"
           :label="separatorBefore(cell.uid)!.label"
           :can-left="separatorCan(cell.uid, -1)"
@@ -444,7 +463,7 @@ watch(
           @rename="(id, label) => emit('separator-rename', id, label)"
           @remove="(id) => emit('separator-remove', id)"
         />
-        <Teleport :to="zoomMain" :disabled="!(zoomed && cell.uid === expandedUid)">
+        <Teleport :to="teleportTarget(cell.uid)" :disabled="!teleported(cell.uid)">
           <CommandCell
             v-if="cell.command"
             :data-uid="cell.uid"
@@ -500,7 +519,7 @@ watch(
             :open-cwds="openCwds"
             :cancellable="cancelUids.includes(cell.uid)"
             :reorderable="reorderable"
-            :auto-launch="cell.uid === autoLaunchUid"
+            :auto-launch="cell.uid === autoLaunchUid || backgroundUids.has(cell.uid)"
             :name="cell.name ?? null"
             :park-note="cell.parkNote ?? null"
             :account="cellConnectAccount(cell, pageAccounts?.[cell.uid])"
@@ -597,6 +616,22 @@ watch(
    separators between panes. */
 .stage:not(.zoomed) .grid {
   padding: 1px;
+}
+
+/* Cells being started off screen (`backgroundCells`). A real box, parked out of view, for the
+   same reason as the list-mode grid below: xterm must never fit to zero. */
+.background-launch {
+  position: absolute;
+  left: -99999px;
+  top: 0;
+  width: 900px;
+  height: 600px;
+  overflow: hidden;
+}
+
+.background-launch > * {
+  width: 900px;
+  height: 600px;
 }
 
 /* Inert until a cell is zoomed. */

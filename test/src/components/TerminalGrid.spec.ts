@@ -410,3 +410,66 @@ describe("column resize handles (operator request 2026-09-08)", () => {
     expect(handlesOf(w)).toHaveLength(1);
   });
 });
+
+// Operator request 2026-12-07: a column asked onto a page that is not on screen has to START
+// without being shown — the grid only mounts the page in front of the operator, and a cell
+// launches when it mounts.
+describe("background cells (a column started on a page that is not on screen)", () => {
+  const errand: Cell = { uid: 5, session: null, cwd: "/w/errand" };
+  const mountWith = (cells: Cell[], backgroundCells: Cell[]) =>
+    mount(TerminalGrid, {
+      attachTo: document.body,
+      props: {
+        cells,
+        backgroundCells,
+        expandedUid: null,
+        listRows: [],
+        cancelUids: [],
+        defaultCwd: "/work",
+        presets: [],
+        launchers: [],
+        home: "/work",
+        openSessionIds: [],
+        openCwds: [],
+        listMode: true,
+      },
+    });
+  const at = (w: ReturnType<typeof mountWith>, selector: string) => (w.element as HTMLElement).querySelector<HTMLElement>(selector);
+
+  it("mounts them outside the page, set to launch, where they cannot take the keyboard", async () => {
+    const w = mountWith([cell(0, "s0", "/w")], [errand]);
+    await nextTick();
+
+    const parked = at(w, '.background-launch [data-uid="5"]');
+    expect(parked).not.toBeNull();
+    expect(parked?.getAttribute("auto-launch")).toBe("true");
+    expect(at(w, ".background-launch")?.hasAttribute("inert")).toBe(true);
+    // The page itself is exactly what it was: one column, and it is not told to launch.
+    expect((w.element as HTMLElement).querySelectorAll(".grid [data-uid]")).toHaveLength(1);
+    expect(at(w, '.grid [data-uid="0"]')?.getAttribute("auto-launch")).toBe("false");
+    w.unmount();
+  });
+
+  it("moves the SAME cell onto the page when its session arrives there, instead of starting a second one", async () => {
+    const w = mountWith([cell(0, "s0", "/w")], [errand]);
+    await nextTick();
+    const parked = at(w, '.background-launch [data-uid="5"]');
+
+    await w.setProps({ cells: [cell(0, "s0", "/w"), { ...errand, session: "s5" }], backgroundCells: [] });
+
+    expect(at(w, ".background-launch")?.children).toHaveLength(0);
+    // Same DOM node means the same component instance: it was moved, not remounted.
+    expect(at(w, '.grid [data-uid="5"]')).toBe(parked);
+    w.unmount();
+  });
+
+  it("unmounts it when its session arrives and its page is still not the one on screen", async () => {
+    const w = mountWith([cell(0, "s0", "/w")], [errand]);
+    await nextTick();
+
+    await w.setProps({ backgroundCells: [] });
+
+    expect((w.element as HTMLElement).querySelectorAll("[data-uid]")).toHaveLength(1);
+    w.unmount();
+  });
+});

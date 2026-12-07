@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { MAX_PAGES } from "../../../common/gridLimits.js";
 import { decideAgentColumn, NO_GRID_ERROR, type AgentColumnInput } from "../../../server/session/agent-column.js";
 
 const PROJECT = "/home/u/project";
@@ -13,13 +14,13 @@ const input = (over: Partial<AgentColumnInput> = {}): AgentColumnInput => ({
 
 describe("decideAgentColumn", () => {
   it("accepts a directory the host can resolve", () => {
-    expect(decideAgentColumn(input())).toEqual({ ok: true, request: { cwd: PROJECT, prompt: null, label: null, parent: null, session: null } });
+    expect(decideAgentColumn(input())).toEqual({ ok: true, request: { cwd: PROJECT, prompt: null, label: null, parent: null, session: null, page: null } });
   });
 
   it("trims the prompt and the label", () => {
     const decision = decideAgentColumn(input({ body: { cwd: PROJECT, prompt: " do the thing ", label: " parser " } }));
 
-    expect(decision).toEqual({ ok: true, request: { cwd: PROJECT, prompt: "do the thing", label: "parser", parent: null, session: null } });
+    expect(decision).toEqual({ ok: true, request: { cwd: PROJECT, prompt: "do the thing", label: "parser", parent: null, session: null, page: null } });
   });
 
   it("requires a cwd", () => {
@@ -86,5 +87,26 @@ describe("decideAgentColumn: session (an existing conversation to show)", () => 
     const decision = decideAgentColumn(input({ cwd: PROJECT, session: SESSION, prompt: "go" }));
 
     expect(decision).toMatchObject({ ok: false, status: 400, error: expect.stringContaining("prompt") });
+  });
+});
+
+// Operator request 2026-12-07: a caller that lives outside the grid names the page its column
+// goes to. The number is the one on the tab (1 = the first page).
+describe("decideAgentColumn: page (which tab the column goes to)", () => {
+  const PROJECT = "/home/u/project";
+  const input = (body: Record<string, unknown>) => ({ body: { cwd: PROJECT, ...body }, resolveDir: () => PROJECT, listenerCount: 1, isSessionId: () => true });
+  const pageOf = (body: Record<string, unknown>) => {
+    const d = decideAgentColumn(input(body));
+    return d.ok ? d.request.page : d;
+  };
+  it("takes the tab's number, and means no page when it is absent", () => {
+    expect(pageOf({ page: 3 })).toBe(3);
+    expect(pageOf({ page: 1 })).toBe(1);
+    expect(pageOf({ page: MAX_PAGES })).toBe(MAX_PAGES);
+    expect(pageOf({})).toBeNull();
+    expect(pageOf({ page: null })).toBeNull();
+  });
+  it("refuses anything that is not a tab the grid can have", () => {
+    for (const page of [0, -1, 2.5, MAX_PAGES + 1, "3", true]) expect(pageOf({ page })).toMatchObject({ ok: false, status: 400 });
   });
 });

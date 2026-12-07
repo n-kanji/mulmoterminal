@@ -2,6 +2,8 @@
 // so every refusal is unit-tested; the caller supplies the directory check and how many
 // browsers are listening — the same split decideLaunchTerminal (#831) uses.
 import { isRecord } from "../../common/isRecord.js";
+import { isAgentColumnPage } from "../../common/agentApi.js";
+import { MAX_PAGES } from "../../common/gridLimits.js";
 
 export interface AgentColumnRequest {
   /** The directory the column runs in, as the host resolved it. */
@@ -16,6 +18,9 @@ export interface AgentColumnRequest {
   /** An existing session to show in the column instead of starting one (operator request
    *  2026-11-11), or null. Same `mt-` tolerance as `parent`. */
   session: string | null;
+  /** The page the column goes to (operator request 2026-12-07) — the number on the tab, 1 for
+   *  the first — or null for the usual placement. */
+  page: number | null;
 }
 
 export type AgentColumnDecision = { ok: true; request: AgentColumnRequest } | { ok: false; status: number; error: string };
@@ -77,9 +82,15 @@ export function decideAgentColumn({ body, resolveDir, listenerCount, isSessionId
   // text would sit in the queue and ambush the next column opened in this directory.
   if (sessionId && prompt.text) return { ok: false, status: 400, error: "prompt cannot be combined with session: an existing session is shown, not started" };
 
+  // A page is refused rather than clamped: "page 9" landing on page 8 would put a column
+  // somewhere the caller did not name, and the caller is told nothing about where it went.
+  const page = record.page ?? null;
+  if (page !== null && !isAgentColumnPage(page))
+    return { ok: false, status: 400, error: `page must be a whole number from 1 to ${MAX_PAGES} (the number on the tab)` };
+
   // Checked last so a malformed request is told what is wrong with it rather than about the
   // browser, and asked BEFORE publishing: a fire-and-forget publish cannot report delivery,
   // so "nobody was there" would otherwise be indistinguishable from success.
   if (listenerCount < 1) return { ok: false, status: 409, error: NO_GRID_ERROR };
-  return { ok: true, request: { cwd, prompt: prompt.text, label: label.text, parent: withoutTmuxPrefix(parent.text), session: sessionId } };
+  return { ok: true, request: { cwd, prompt: prompt.text, label: label.text, parent: withoutTmuxPrefix(parent.text), session: sessionId, page } };
 }

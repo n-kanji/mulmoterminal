@@ -5,6 +5,8 @@
 //                                 an optional first turn. Replaces the operator's dependency
 //                                 on claudecode-notify's POST /api/workspace/add. With a
 //                                 `session`, the column shows that EXISTING session instead.
+//                                 With a `page` (the tab's number), a caller that is not in
+//                                 the grid puts its column on that page.
 //   POST /api/broadcast         — type one instruction into every running Claude session
 //                                 (optionally only those in one directory).
 //
@@ -55,12 +57,12 @@ function openColumn(req: Request, res: Response, deps: AgentRouteDeps): void {
     res.status(decision.status).json({ error: decision.error });
     return;
   }
-  const { cwd, prompt, label, parent, session } = decision.request;
+  const { cwd, prompt, label, parent, session, page } = decision.request;
   // Parked BEFORE the request goes out so it cannot lose a race with a browser that opens
   // the socket immediately, and taken back below if no browser took the request at all —
   // otherwise it would ambush the next column the user opens here by hand.
   if (prompt) queueAgentPrompt(cwd, prompt);
-  const event: AgentColumnEvent = { cwd, label, parent, session };
+  const event: AgentColumnEvent = { cwd, label, parent, session, page };
   if (!deps.publishToOne(AGENT_COLUMN_CHANNEL, event, parent)) {
     if (prompt) dropAgentPrompt(cwd, prompt);
     res.status(409).json({ error: NO_GRID_ERROR });
@@ -68,8 +70,9 @@ function openColumn(req: Request, res: Response, deps: AgentRouteDeps): void {
   }
   const named = label ? `, named ${label}` : "";
   const shown = session ? `, showing session ${session}` : "";
-  console.log(`[agent-api] column requested in ${cwd}${named}${shown}${prompt ? " with a first turn" : ""}`);
-  const body: AgentColumnResponse = { ok: true, cwd, label, prompt: !!prompt, session };
+  const placed = page ? `, on page ${page}` : "";
+  console.log(`[agent-api] column requested in ${cwd}${named}${shown}${placed}${prompt ? " with a first turn" : ""}`);
+  const body: AgentColumnResponse = { ok: true, cwd, label, prompt: !!prompt, session, page };
   res.json(body);
 }
 

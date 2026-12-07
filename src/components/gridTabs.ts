@@ -3,6 +3,7 @@ import { isRecord } from "../../common/isRecord";
 import { claudeAccountEmail } from "../../common/claudeAccountEmail";
 import { paneStateOf, type PaneState, type WaitKind } from "../../common/paneState";
 import { MAX_CELLS } from "./gridLayout";
+import { MAX_PAGES } from "../../common/gridLimits";
 import { cellWidth } from "./columnWidth";
 
 // The grid is ONE flat, ordered list of terminal cells, split into pages of
@@ -67,6 +68,13 @@ export interface Cell {
   // never rewrites a running pane, and dragging a pane to another page does not re-login it.
   // Absent = the default login, which is what every pane was before this existed.
   account?: string;
+  // Fork-local (iTerm2 mode, operator request 2026-12-07): this column was placed by
+  // addCellOnPage and is STARTING — mounted off screen, its session id not back yet. Like a
+  // pending fork it is a column someone asked for, not an abandoned launch form, so it counts
+  // as occupied: a tab click must not drop it, "+ Terminal" must not cancel it, and a preset
+  // chip must not retarget it. Cleared by setSession when the id arrives, or by releasePending
+  // when the launch is given up on. Never persisted (a cell with no session is not saved).
+  pending?: true;
   // Fork-local (iTerm2 mode, R1): a RESERVED SLOT, not a terminal. Holes exist only to hold a
   // pinned page's width open — see the "workspaces" section below. They are never rendered,
   // never occupied, and never somewhere to send anyone.
@@ -157,7 +165,7 @@ export interface GridState {
 // Fork-local (iTerm2 mode): a page holds MAX_CELLS full-height columns (see
 // gridLayout.ts) — 12, the operator's requested per-page headroom (2026-08-25).
 export const PAGE_SIZE = MAX_CELLS;
-export const MAX_PAGES = 8;
+export { MAX_PAGES };
 export const MAX_TERMINALS = PAGE_SIZE * MAX_PAGES; // 8 pages, as before the 10 -> 12 resize
 // The array can hold more entries than terminals: a pinned page keeps its width with reserved
 // slots (see the workspaces section), so a fully reserved grid is MAX_TERMINALS slots on top of
@@ -201,7 +209,8 @@ export const pageSlice = <T>(cells: T[], page: number) => cells.slice(page * PAG
 // (addCellWithCwd) or "+ Terminal" cancel it — including in the case where its fork was
 // refused and the pane is holding the error message meant to be read.
 // A launch cell is what is left: nothing running and nothing asked for.
-export const isOccupied = (c: Cell): boolean => !isHole(c) && (c.session !== null || c.command != null || c.launcher != null || c.fork != null);
+export const isOccupied = (c: Cell): boolean =>
+  !isHole(c) && (c.session !== null || c.command != null || c.launcher != null || c.fork != null || c.pending === true);
 const isLaunchCell = (c: Cell | undefined) => !!c && !isHole(c) && !isOccupied(c);
 export const runningCount = (cells: Cell[]) => cells.filter(isOccupied).length;
 
@@ -539,6 +548,67 @@ export function addCellForSession(state: GridState, session: string, cwd: string
   return next === state ? { state, uid: -1 } : { state: next, uid };
 }
 
+// A column asked onto a NAMED page (operator request 2026-12-07) by a caller that is not in the
+// grid at all — the private standing session, which lives on a tmux socket of its own. With no
+// asking pane to sit beside, addCellWithCwd put such a column on the page in front of the
+// operator, so the page they work on filled up with panes they had not opened. This puts it on
+// the page the caller names instead, and touches nothing else:
+//
+//  - `page` and `expanded` are left exactly as they are. The column is for later; whoever is
+//    at the keyboard keeps the view they had.
+//  - No other column changes page. The named page's free slot is used; a full page sends the
+//    column on to the next page with room, and past the last one it starts a page of its own.
+//    It is never spliced into a full page, which would shove that page's last column onward.
+//  - A page the grid does not reach yet is CREATED, sealed, the way addPage creates one —
+//    an elastic list cannot hold a column past its own end, and a boundary is what pinning
+//    means here. Every page before it is padded (reserveSlots), so naming page 3 of a
+//    one-page grid leaves an empty page 2 in between rather than calling page 2 "3".
+//  - An open launch form is NOT dropped (addPage drops it): it may be the form the operator
+//    has in front of them. On the same page the column goes in ahead of it, so the form is
+//    still the trailing one "+ Terminal" cancels. On an EARLIER page than the column it is
+//    left mid-list — "+ Terminal" then adds a cell instead of cancelling it, and the form's
+//    own close button (cancelableLaunchUids) is what removes it. That is the lesser cost.
+//
+// `session` seats an existing conversation; without one the cell is `pending` until its
+// session arrives (see Cell.pending). Returns the new uid, or -1 when the grid is full, `page`
+// is not a page it could have, or the only room left would be a page past MAX_PAGES.
+export function addCellOnPage(
+  state: GridState,
+  page: number,
+  cwd: string,
+  name?: string | null,
+  session: string | null = null,
+): { state: GridState; uid: number } {
+  if (!Number.isInteger(page) || page < 0 || page >= MAX_PAGES || runningCount(state.cells) >= MAX_TERMINALS) return { state, uid: -1 };
+  const base = page < pageCount(state.cells.length) ? state : reserveSlots(withPageMeta(state, page, { pinned: true }));
+  const uid = base.nextUid;
+  const cell: Cell = { uid, session, cwd, name: name ? cellName(name) : undefined, ...(session ? {} : { pending: true as const }) };
+  const open = trailingLaunchIndex(base);
+  for (let p = page; p < pageCount(base.cells.length); p++) {
+    const slot = freeSlot(base, p);
+    if (slot < 0) continue;
+    const at = open >= 0 && pageOfIndex(open) === p && open < slot ? open : slot;
+    const placed = insertAt(base, at, cell);
+    if (placed) return { state: { ...base, cells: placed, nextUid: uid + 1 }, uid };
+  }
+  // Past the last page. Terminals may still fit (an earlier sealed page has closed columns)
+  // while pages do not: there is no ninth tab to open.
+  if (pageCount(base.cells.length + 1) > MAX_PAGES) return { state, uid: -1 };
+  return { state: { ...base, cells: [...base.cells, cell], nextUid: uid + 1 }, uid };
+}
+
+const withoutPending = (c: Cell): Cell => {
+  const rest: Cell = { ...c };
+  delete rest.pending;
+  return rest;
+};
+
+// Give up waiting on a column addCellOnPage placed: its launch never reported a session. From
+// here it is an ordinary launch form on its page — visible, and closable like one.
+export function releasePending(state: GridState, uid: number): GridState {
+  return { ...state, cells: state.cells.map((c) => (c.uid === uid && c.pending ? withoutPending(c) : c)) };
+}
+
 // The uid of the trailing launch cell that "+ Terminal" (and the launcher's own close button)
 // cancels, or null when there's nothing to cancel. The sole entry cell is never
 // cancelable, so it's excluded.
@@ -560,7 +630,8 @@ export function cancelableLaunchUids(state: GridState): number[] {
 export function setSession(state: GridState, uid: number, id: string | null): GridState {
   // R12: an id means the fork request was served — spend it, so a later reconnect of this
   // cell resumes the branch rather than forking the source a second time.
-  const cells = state.cells.map((c) => (c.uid === uid ? { ...c, session: id, fork: id === null ? c.fork : null } : c));
+  // Same for a column that was starting off screen (Cell.pending): it has started.
+  const cells = state.cells.map((c) => (c.uid === uid ? { ...(id === null ? c : withoutPending(c)), session: id, fork: id === null ? c.fork : null } : c));
   const expanded = id === null && state.expanded === uid ? null : state.expanded;
   return { ...state, cells, expanded };
 }
